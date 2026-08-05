@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+<title>BUS TAP — Route Board</title>
+
+<!--
+  ============================================================================
+  SETUP — read this before you push to GitHub
+  ============================================================================
+  This page needs a tiny free backend to keep one shared scoreboard for
+  everyone (GitHub Pages only serves files, it can't store data). We use
+  Firebase Realtime Database — free, no server to run, updates instantly
+  for every visitor.
+
+  1. Go to https://console.firebase.google.com → "Add project" (any name).
+  2. In the project, go to Build → Realtime Database → "Create Database"
+     (pick any region, start in "test mode" for now).
+  3. Go to Project settings (gear icon) → General → "Your apps" →
+     click the "</>" (web) icon → register the app (no hosting needed).
+  4. Firebase shows you a firebaseConfig object. Copy those values into
+     the CONFIG block below (search for "PASTE YOUR FIREBASE CONFIG").
+  5. In Realtime Database → Rules, use this so anyone can read the board
+     and only add to scores (can't overwrite or delete other teams):
+
+     {
+       "rules": {
+         "teams": {
+           "$team": {
+             ".read": true,
+             ".write": "!data.exists() || newData.child('score').val() >= data.child('score').val()"
+           }
+         }
+       }
+     }
+
+     This is intentionally open (no login) so anyone can tap and join —
+     fine for a fun internal event. If you want it locked down further,
+     add Firebase Auth and tighten these rules.
+  6. Push this file to a GitHub repo, enable GitHub Pages (Settings →
+     Pages → deploy from branch), and you're live.
+  ============================================================================
+-->
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=VT323&family=IBM+Plex+Mono:wght@400;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+
+<style>
+  :root{
+    --bg: #0b0c0e;
+    --panel: #131417;
+    --panel-2: #17181c;
+    --border: #26282d;
+    --amber: #ffb703;
+    --amber-dim: #7a5a02;
+    --teal: #2ee6a6;
+    --text: #f2f1ea;
+    --muted: #8b8d93;
+    --danger: #ff5d5d;
+  }
+
+  *{ box-sizing: border-box; }
+  html,body{ margin:0; padding:0; }
+
+  body{
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Inter', sans-serif;
+    min-height: 100vh;
+    position: relative;
+    overflow-x: hidden;
+  }
+
+  /* subtle CRT scanline texture over everything */
+  body::before{
+    content:"";
+    position: fixed; inset:0;
+    pointer-events:none;
+    z-index: 50;
+    background: repeating-linear-gradient(
+      to bottom,
+      rgba(255,255,255,0.018) 0px,
+      rgba(255,255,255,0.018) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+    mix-blend-mode: overlay;
+  }
+
+  .screen{ display:none; }
+  .screen.active{ display:block; }
+
+  /* ---------- shared header bits ---------- */
+  .wrap{
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 28px 20px 80px;
+  }
+
+  .eyebrow{
+    font-family:'IBM Plex Mono', monospace;
+    font-size: 12px;
+    letter-spacing: 0.18em;
+    color: var(--amber);
+    text-transform: uppercase;
+    margin: 0 0 6px;
+  }
+
+  h1{
+    font-family:'Space Grotesk', sans-serif;
+    font-weight: 700;
+    font-size: clamp(28px, 5vw, 44px);
+    margin: 0 0 8px;
+    line-height: 1.05;
+  }
+
+  .sub{
+    color: var(--muted);
+    font-size: 15px;
+    margin: 0 0 32px;
+    max-width: 56ch;
+  }
+
+  /* ---------- BAY GRID (team select) ---------- */
+  .bay-grid{
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+  }
+  @media (max-width: 720px){
+    .bay-grid{ grid-template-columns: repeat(2, 1fr); }
+  }
+
+  .bay{
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 16px;
+    text-align: left;
+    cursor: pointer;
+    color: var(--text);
+    font-family: inherit;
+    position: relative;
+    transition: border-color .15s ease, transform .1s ease;
+  }
+  .bay:hover{ border-color: var(--amber-dim); transform: translateY(-2px); }
+  .bay:focus-visible{ outline: 2px solid var(--amber); outline-offset: 2px; }
+
+  .bay .route{
+    font-family:'Space Grotesk', sans-serif;
+    font-weight: 700;
+    font-size: 22px;
+    letter-spacing: 0.02em;
+  }
+  .bay .route span{ color: var(--amber); }
+
+  .bay .bay-score{
+    font-family:'VT323', monospace;
+    font-size: 34px;
+    color: var(--amber);
+    line-height: 1;
+    margin-top: 10px;
+    letter-spacing: 0.02em;
+  }
+  .bay .bay-score-label{
+    font-family:'IBM Plex Mono', monospace;
+    font-size: 10px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.14em;
+  }
+
+  .bay .rank-tag{
+    position:absolute; top:14px; right:14px;
+    font-family:'IBM Plex Mono', monospace;
+    font-size: 10px;
+    color: var(--bg);
+    background: var(--amber);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-weight: 600;
+    display:none;
+  }
+  .bay.leading .rank-tag{ display:inline-block; }
+
+  .view-board-link{
+    display:inline-block;
+    margin-top: 28px;
+    color: var(--muted);
+    font-family:'IBM Plex Mono', monospace;
+    font-size: 12px;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+    background:none; border:none; padding:0;
+  }
+  .view-board-link:hover{ color: var(--text); }
+
+  /* ---------- GAME SCREEN ---------- */
+  .game-header{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 26px;
+  }
+
+  .route-badge{
+    display:flex; align-items:center; gap:10px;
+  }
+  .route-badge .chip{
+    background: var(--amber);
+    color: #17130a;
+    font-family:'Space Grotesk', sans-serif;
+    font-weight:700;
+    font-size: 15px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    letter-spacing: 0.02em;
+  }
+  .switch-btn{
+    background:none;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-family:'IBM Plex Mono', monospace;
+    font-size: 12px;
+    padding: 7px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .switch-btn:hover{ color: var(--text); border-color: var(--amber-dim); }
+
+  .tap-area{
+    background: radial-gradient(ellipse at 50% 0%, #1a1b1f 0%, var(--panel) 70%);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 40px 20px 32px;
+    text-align: center;
+    margin-bottom: 30px;
+  }
+
+  .session-count{
+    font-family:'VT323', monospace;
+    font-size: clamp(72px, 18vw, 110px);
+    line-height: 1;
+    color: var(--text);
+    letter-spacing: 0.02em;
+    user-select: none;
+  }
+  .session-label{
+    font-family:'IBM Plex Mono', monospace;
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+
+  #busBtn{
+    background: none;
+    border: none;
+    cursor: pointer;
+    padding: 18px;
+    margin-top: 14px;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+  #busBtn:focus-visible{ outline: 2px solid var(--amber); border-radius: 20px; }
+
+  #busSvg{ width: 180px; height: auto; transition: transform .06s ease; }
+  #busBtn:active #busSvg{ transform: scale(0.94) translateY(2px); }
+  #busSvg .body-panel{ fill: var(--amber); }
+  #busSvg .windows{ fill: #0b0c0e; }
+  #busSvg .accent{ fill: var(--teal); }
+
+  .tap-hint{
+    font-family:'IBM Plex Mono', monospace;
+    color: var(--muted);
+    font-size: 12px;
+    margin-top: 10px;
+  }
+
+  .honk-wave{
+    position: absolute;
+    pointer-events: none;
+    border: 2px solid var(--amber);
+    border-radius: 50%;
+    opacity: 0.7;
+    animation: honk .5s ease-out forwards;
+  }
+  @keyframes honk{
+    from{ width:10px; height:10px; opacity:.8; }
+    to{ width: 160px; height:160px; opacity:0; margin-left:-75px; margin-top:-75px; }
+  }
+
+  .your-team-total{
+    display:flex;
+    justify-content:center;
+    align-items: baseline;
+    gap: 10px;
+    margin-top: 22px;
+    font-family:'IBM Plex Mono', monospace;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .your-team-total b{
+    color: var(--amber);
+    font-family:'VT323', monospace;
+    font-size: 22px;
+  }
+
+  /* ---------- DEPARTURE BOARD (leaderboard) ---------- */
+  .board{
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .board-head{
+    display:flex; justify-content: space-between; align-items:center;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+  }
+  .board-head .eyebrow{ margin:0; }
+  .live-dot{
+    width:7px; height:7px; border-radius:50%;
+    background: var(--teal);
+    display:inline-block;
+    margin-right:6px;
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes pulse{ 0%,100%{opacity:1;} 50%{opacity:.3;} }
+  .live-label{
+    font-family:'IBM Plex Mono', monospace;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .row{
+    display:grid;
+    grid-template-columns: 46px 1fr 110px;
+    align-items:center;
+    gap: 14px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--panel-2);
+    font-family:'IBM Plex Mono', monospace;
+  }
+  .row:last-child{ border-bottom:none; }
+  .row.me{ background: rgba(46, 230, 166, 0.06); }
+
+  .row .pos{
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .row.top .pos{ color: var(--amber); font-weight:600; }
+
+  .row .name{
+    font-family:'Space Grotesk', sans-serif;
+    font-weight: 600;
+    font-size: 15px;
+  }
+  .row .name .you-tag{
+    font-family:'IBM Plex Mono', monospace;
+    font-size: 10px;
+    color: var(--teal);
+    border: 1px solid var(--teal);
+    border-radius: 4px;
+    padding: 1px 5px;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  .row .bar-track{
+    height: 5px;
+    background: var(--panel-2);
+    border-radius: 3px;
+    margin-top: 6px;
+    overflow: hidden;
+  }
+  .row .bar-fill{
+    height:100%;
+    background: var(--amber);
+    border-radius: 3px;
+    transition: width .4s ease;
+  }
+  .row.me .bar-fill{ background: var(--teal); }
+
+  .row .score{
+    font-family:'VT323', monospace;
+    font-size: 26px;
+    text-align: right;
+    color: var(--text);
+  }
+
+  .footer-note{
+    text-align:center;
+    color: var(--muted);
+    font-family:'IBM Plex Mono', monospace;
+    font-size: 11px;
+    margin-top: 26px;
+  }
+
+  @media (prefers-reduced-motion: reduce){
+    *{ animation-duration: 0.001s !important; transition-duration: 0.001s !important; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ============================ SCREEN 1: TEAM SELECT ============================ -->
+<section id="selectScreen" class="screen active">
+  <div class="wrap">
+    <p class="eyebrow">Route select</p>
+    <h1>Pick your bus, then tap for the win.</h1>
+    <p class="sub">Every tap adds one point to your bus's total. All eight routes share one live board — join up and start tapping.</p>
+
+    <div class="bay-grid" id="bayGrid"><!-- bays injected by JS --></div>
+
+    <button class="view-board-link" id="peekBoardBtn">View the live board without joining →</button>
+  </div>
+</section>
+
+<!-- ============================ SCREEN 2: GAME ============================ -->
+<section id="gameScreen" class="screen">
+  <div class="wrap">
+    <div class="game-header">
+      <div class="route-badge">
+        <span class="chip" id="routeChip">BUS 1</span>
+        <span class="live-label">is your route</span>
+      </div>
+      <button class="switch-btn" id="switchTeamBtn">Switch bus</button>
+    </div>
+
+    <div class="tap-area">
+      <p class="session-label">Your taps this visit</p>
+      <div class="session-count" id="sessionCount">0</div>
+
+      <button id="busBtn" aria-label="Tap the bus to score a point">
+        <svg id="busSvg" viewBox="0 0 200 140" xmlns="http://www.w3.org/2000/svg">
+          <rect class="body-panel" x="10" y="30" width="180" height="70" rx="14"/>
+          <rect class="body-panel" x="10" y="14" width="180" height="26" rx="10"/>
+          <rect class="windows" x="24" y="20" width="34" height="18" rx="3"/>
+          <rect class="windows" x="66" y="20" width="34" height="18" rx="3"/>
+          <rect class="windows" x="108" y="20" width="34" height="18" rx="3"/>
+          <rect class="windows" x="150" y="20" width="26" height="18" rx="3"/>
+          <rect class="accent" x="10" y="62" width="180" height="8"/>
+          <circle class="windows" cx="48" cy="112" r="16"/>
+          <circle class="accent" cx="48" cy="112" r="7"/>
+          <circle class="windows" cx="152" cy="112" r="16"/>
+          <circle class="accent" cx="152" cy="112" r="7"/>
+          <rect class="windows" x="14" y="70" width="18" height="24" rx="2"/>
+        </svg>
+      </button>
+      <p class="tap-hint">tap / click / spacebar</p>
+
+      <div class="your-team-total">
+        <span id="yourTeamLabel">BUS 1 total</span>
+        <b id="yourTeamScore">0</b>
+      </div>
+    </div>
+
+    <div class="board">
+      <div class="board-head">
+        <p class="eyebrow" style="margin:0;">Departure board</p>
+        <span class="live-label"><span class="live-dot"></span>live</span>
+      </div>
+      <div id="boardRows"><!-- rows injected by JS --></div>
+    </div>
+
+    <p class="footer-note">Scores are shared across every visitor in real time.</p>
+  </div>
+</section>
+
+<!-- ============================ FIREBASE ============================ -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+
+<script>
+// ============================================================================
+// CONFIG — PASTE YOUR FIREBASE CONFIG HERE (see setup notes at top of file)
+// ============================================================================
+const firebaseConfig = {
+  apiKey: "AIzaSyAdqnrxvyuHpyMqRfmn1FnNdwMUGKMMfwY",
+  authDomain: "bus-vote-d9478.firebaseapp.com",
+  databaseURL: "https://bus-vote-d9478-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "bus-vote-d9478",
+  storageBucket: "bus-vote-d9478.firebasestorage.app",
+  messagingSenderId: "197861720035",
+  appId: "1:197861720035:web:998d39565fb12824c92ad6",
+};
+
+const TEAM_COUNT = 8;
+const TEAM_IDS = Array.from({length: TEAM_COUNT}, (_, i) => `BUS${i + 1}`);
+const STORAGE_KEY = "busTapTeam";
+const FLUSH_MS = 400;
+
+let app, db, teamsRef;
+let firebaseReady = false;
+let liveScores = {};          // { BUS1: number, ... } from server
+let pendingLocalDelta = 0;    // taps not yet flushed to server
+let sessionTaps = 0;
+let currentTeam = localStorage.getItem(STORAGE_KEY) || null;
+
+// ---------------------------------------------------------------------------
+// Firebase init (falls back to local-only demo mode if config isn't filled in)
+// ---------------------------------------------------------------------------
+function initFirebase(){
+  const configured = firebaseConfig.apiKey && firebaseConfig.apiKey !== "YOUR_API_KEY";
+  if (!configured){
+    console.warn(
+      "BUS TAP: Firebase config not set — running in local demo mode.\n" +
+      "Scores will NOT sync between visitors until you fill in firebaseConfig " +
+      "(see the setup comment near the top of this file)."
+    );
+    TEAM_IDS.forEach(id => liveScores[id] = liveScores[id] ?? 0);
+    renderBays();
+    renderBoard();
+    return;
+  }
+  app = firebase.initializeApp(firebaseConfig);
+  db = firebase.database();
+  teamsRef = db.ref("teams");
+
+  teamsRef.on("value", snap => {
+    const data = snap.val() || {};
+    TEAM_IDS.forEach(id => {
+      liveScores[id] = (data[id] && data[id].score) || 0;
+    });
+    firebaseReady = true;
+    renderBays();
+    renderBoard();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Score writes — batched so rapid tapping doesn't spam the network
+// ---------------------------------------------------------------------------
+function flushPending(){
+  if (pendingLocalDelta === 0 || !currentTeam) return;
+  const delta = pendingLocalDelta;
+  pendingLocalDelta = 0;
+
+  if (db){
+    const ref = teamsRef.child(currentTeam).child("score");
+    ref.transaction(current => (current || 0) + delta);
+  } else {
+    // local demo mode
+    liveScores[currentTeam] = (liveScores[currentTeam] || 0) + delta;
+    renderBays();
+    renderBoard();
+  }
+}
+setInterval(flushPending, FLUSH_MS);
+window.addEventListener("visibilitychange", () => { if (document.hidden) flushPending(); });
+window.addEventListener("pagehide", flushPending);
+
+// ---------------------------------------------------------------------------
+// Rendering — team select bays
+// ---------------------------------------------------------------------------
+function renderBays(){
+  const grid = document.getElementById("bayGrid");
+  const maxScore = Math.max(1, ...TEAM_IDS.map(id => liveScores[id] || 0));
+  const leaderId = TEAM_IDS.reduce((a, b) => (liveScores[b] || 0) > (liveScores[a] || 0) ? b : a, TEAM_IDS[0]);
+
+  grid.innerHTML = TEAM_IDS.map(id => {
+    const score = liveScores[id] || 0;
+    const num = id.replace("BUS", "");
+    const leading = score > 0 && id === leaderId;
+    return `
+      <button class="bay${leading ? " leading" : ""}" data-team="${id}">
+        <span class="rank-tag">Leading</span>
+        <div class="route">BUS <span>${num}</span></div>
+        <div class="bay-score-label">Team score</div>
+        <div class="bay-score">${score}</div>
+      </button>
+    `;
+  }).join("");
+
+  grid.querySelectorAll(".bay").forEach(btn => {
+    btn.addEventListener("click", () => joinTeam(btn.dataset.team));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Rendering — departure board / leaderboard
+// ---------------------------------------------------------------------------
+function renderBoard(){
+  const rowsEl = document.getElementById("boardRows");
+  if (!rowsEl) return;
+
+  const maxScore = Math.max(1, ...TEAM_IDS.map(id => liveScores[id] || 0));
+  const sorted = [...TEAM_IDS].sort((a, b) => (liveScores[b] || 0) - (liveScores[a] || 0));
+
+  rowsEl.innerHTML = sorted.map((id, i) => {
+    const score = liveScores[id] || 0;
+    const pct = Math.round((score / maxScore) * 100);
+    const isMe = id === currentTeam;
+    return `
+      <div class="row${i === 0 ? " top" : ""}${isMe ? " me" : ""}">
+        <div class="pos">${String(i + 1).padStart(2, "0")}</div>
+        <div>
+          <div class="name">${id}${isMe ? '<span class="you-tag">YOU</span>' : ""}</div>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+        </div>
+        <div class="score">${score}</div>
+      </div>
+    `;
+  }).join("");
+
+  // keep header labels current
+  const teamScore = (liveScores[currentTeam] || 0);
+  const yourTeamScoreEl = document.getElementById("yourTeamScore");
+  if (yourTeamScoreEl) yourTeamScoreEl.textContent = teamScore;
+}
+
+// ---------------------------------------------------------------------------
+// Screen / team switching
+// ---------------------------------------------------------------------------
+function showScreen(id){
+  document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
+  document.getElementById(id).classList.add("active");
+}
+
+function joinTeam(teamId){
+  flushPending();
+  currentTeam = teamId;
+  localStorage.setItem(STORAGE_KEY, teamId);
+  sessionTaps = 0;
+  document.getElementById("sessionCount").textContent = "0";
+  document.getElementById("routeChip").textContent = `${teamId.slice(0,3)} ${teamId.slice(3)}`;
+  document.getElementById("yourTeamLabel").textContent = `${teamId} total`;
+  renderBoard();
+  showScreen("gameScreen");
+}
+
+document.getElementById("switchTeamBtn").addEventListener("click", () => {
+  renderBays();
+  showScreen("selectScreen");
+});
+
+document.getElementById("peekBoardBtn").addEventListener("click", () => {
+  // show board screen in a read-only-ish way: reuse game screen, no team joined yet
+  if (!currentTeam){
+    document.getElementById("routeChip").textContent = "— —";
+    document.getElementById("yourTeamLabel").textContent = "No team joined";
+    document.getElementById("yourTeamScore").textContent = "–";
+  }
+  renderBoard();
+  showScreen("gameScreen");
+});
+
+// ---------------------------------------------------------------------------
+// Tapping
+// ---------------------------------------------------------------------------
+function registerTap(x, y){
+  if (!currentTeam) return;
+  sessionTaps += 1;
+  pendingLocalDelta += 1;
+  document.getElementById("sessionCount").textContent = sessionTaps;
+
+  // optimistic local bump so the board feels instant even before flush
+  liveScores[currentTeam] = (liveScores[currentTeam] || 0) + 1;
+  renderBoard();
+
+  spawnHonkWave(x, y);
+}
+
+function spawnHonkWave(x, y){
+  const wave = document.createElement("div");
+  wave.className = "honk-wave";
+  wave.style.left = x + "px";
+  wave.style.top = y + "px";
+  document.body.appendChild(wave);
+  wave.addEventListener("animationend", () => wave.remove());
+}
+
+const busBtn = document.getElementById("busBtn");
+busBtn.addEventListener("click", (e) => {
+  registerTap(e.clientX, e.clientY);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.code === "Space" && document.getElementById("gameScreen").classList.contains("active")){
+    e.preventDefault();
+    const rect = busBtn.getBoundingClientRect();
+    registerTap(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+initFirebase();
+
+if (currentTeam && TEAM_IDS.includes(currentTeam)){
+  document.getElementById("routeChip").textContent = `${currentTeam.slice(0,3)} ${currentTeam.slice(3)}`;
+  document.getElementById("yourTeamLabel").textContent = `${currentTeam} total`;
+  showScreen("gameScreen");
+} else {
+  showScreen("selectScreen");
+}
+</script>
+</body>
+</html>
